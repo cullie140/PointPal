@@ -211,6 +211,7 @@ function scheduleRefetch(){
   refetchTimer = setTimeout(async ()=>{
     try{
       const cloud = await fetchCloudState();
+      lastFullResyncAt = Date.now();
       const activeId = child ? child.id : null;
       state.pin = cloud.pin;
       state.children = cloud.children;
@@ -272,9 +273,53 @@ function subscribeRealtime(){
 // logic never fires, since no error is ever reported. This doesn't try to
 // detect that condition — it just doesn't depend on it: a plain refetch on
 // a fixed timer, independent of whatever the realtime channel claims.
+//
+// It used to do a *full* fetchCloudState() every 30s on every device, which
+// re-downloaded the entire ever-growing entries ledger ~2,880×/day/device
+// and blew through Supabase's PostgREST egress quota. Now the 30s tick is a
+// cheap probe of only what the lock screen actually displays (mail badge =
+// any notifications row, tile stats = points/minutes, Pip pose = active
+// punishments) — a few hundred bytes — and a full refetch happens only when
+// that differs from local state. A slower full refetch (FULL_RESYNC_MS) is
+// the backstop for changes the probe can't see (e.g. an activity's label
+// edited while the realtime socket was zombied). Both skip hidden tabs;
+// visibilitychange already refetches the moment one becomes visible.
 const PERIODIC_RESYNC_MS = 30000;
+const FULL_RESYNC_MS = 15 * 60 * 1000;
+let lastFullResyncAt = Date.now();
+
+function syncFingerprint(children, notifications, punishments){
+  const c = children.map(r=>`${r.id}:${r.points}:${r.minutes}`).sort().join(',');
+  const n = notifications.map(r=>r.id).sort().join(',');
+  const p = punishments.map(r=>`${r.id}:${Number(r.endsAt ?? r.ends_at)}`).sort().join(',');
+  return `${c}|${n}|${p}`;
+}
+function localSyncFingerprint(){
+  return syncFingerprint(
+    state.children,
+    state.children.flatMap(c=>c.notifications||[]),
+    state.children.flatMap(c=>c.punishments||[])
+  );
+}
+async function probeForChanges(){
+  const [ch, no, pu] = await Promise.all([
+    sb.from('children').select('id,points,minutes'),
+    sb.from('notifications').select('id'),
+    sb.from('punishments').select('id,ends_at')
+  ]);
+  const err = ch.error || no.error || pu.error;
+  if(err) throw err;
+  return syncFingerprint(ch.data, no.data, pu.data) !== localSyncFingerprint();
+}
+
 function startPeriodicResync(){
-  setInterval(()=>{ if(state) scheduleRefetch(); }, PERIODIC_RESYNC_MS);
+  setInterval(async ()=>{
+    if(!state || document.visibilityState==='hidden') return;
+    if(Date.now() - lastFullResyncAt >= FULL_RESYNC_MS){ scheduleRefetch(); return; }
+    try{
+      if(await probeForChanges()) scheduleRefetch();
+    }catch(e){ handleSyncError(e); }
+  }, PERIODIC_RESYNC_MS);
 }
 
 let offlineBannerShowTimer = null;
@@ -1127,6 +1172,11 @@ function pressPinKey(k){
           render();
         }
         else { openParent(); }
+        // Someone is about to actually use the screen — pull fresh data now
+        // rather than trusting local state, which can be up to FULL_RESYNC_MS
+        // stale if this device's realtime socket silently died (the
+        // periodic probe only covers what the lock screen displays).
+        scheduleRefetch();
       } else {
         const newFails = lock.fails + 1;
         if(newFails >= PIN_MAX_FAILS){
@@ -3339,6 +3389,10 @@ function deliverPendingNotifications(){
   const parentOverlay = document.getElementById('parentOverlay');
   if(parentOverlay && parentOverlay.classList.contains('show')) return;
   if(document.getElementById('pipNotifyOverlay').classList.contains('show')) return;
+  // A level-up is shown in its own overlay, not #pipNotifyOverlay — without
+  // this, a refetch landing while it's open (e.g. the post-unlock refetch in
+  // pressPinKey) would re-show the same still-undeleted notification.
+  if(document.getElementById('levelUpOverlay').classList.contains('show')) return;
   pipNameAnnounced = false; pipOpenerPlayed = false; // a fresh batch is starting
   showNextNotification();
 }

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'pointpal-cache-v91';
+const CACHE_NAME = 'pointpal-cache-v92';
 const ASSETS = [
   './',
   './index.html',
