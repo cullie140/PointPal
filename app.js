@@ -77,6 +77,11 @@ function makeChild(id, name){
   };
 }
 
+// Shown faintly on the lock screen so you can tell at a glance which build a
+// kiosk is actually running. Keep in step with CACHE_NAME in sw.js — bump
+// both together on every shipped change.
+const APP_VERSION = 'v93';
+
 /* ---------- Supabase ---------- */
 const SUPABASE_URL = 'https://anslyegjtjjfatlwpeqr.supabase.co';
 const SUPABASE_KEY = 'sb_publishable_W_2KORxrYuoHgAf1VT_X-Q_rtVNz1kj';
@@ -1274,6 +1279,8 @@ function renderLockScreen(){
   if(!grid) return;
   const pipImg = document.getElementById('lockPipImg');
   if(pipImg) pipImg.src = pickLockScreenPip();
+  const verEl = document.getElementById('lockVersion');
+  if(verEl) verEl.textContent = APP_VERSION;
   grid.style.gridTemplateColumns = state.children.length<=1 ? '1fr' : 'repeat(2,1fr)';
   grid.innerHTML = state.children.map((c,i)=>`
     <button class="lock-tile" data-lock-child="${c.id}" style="animation-delay:${i*90}ms">
